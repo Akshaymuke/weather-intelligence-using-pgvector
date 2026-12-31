@@ -47,6 +47,11 @@ DEFAULT_WEATHER_LOCATIONS = [
     if location.strip()
 ]
 
+# Idempotent schema setup belongs in process startup, not on every API request.
+# Keep it after table-name configuration so environment overrides apply.
+ensure_weather_documents_table()
+ensure_weather_embeddings_table()
+
 
 # Lazy, process-wide singleton: the model is initialized at most once per
 # app process, not once per search request.
@@ -201,24 +206,40 @@ def sync_weather():
     The limit applies to active alerts per location; one discussion is always
     fetched per location. If locations is omitted, WEATHER_LOCATIONS is used.
     """
-    ensure_weather_documents_table()
-    client = WeatherClient()
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        return jsonify({"error": "JSON body must be an object"}), 400
 
-    body = request.json if request.is_json else {}
     locations = body.get("locations") or DEFAULT_WEATHER_LOCATIONS
     if isinstance(locations, str):
         locations = [locations]
-    limit = int(body.get("limit", 50))
+    if not isinstance(locations, list) or not locations:
+        return jsonify({"error": "locations must be a non-empty list"}), 400
+
+    try:
+        limit = int(body.get("limit", 50))
+    except (TypeError, ValueError):
+        return jsonify({"error": "limit must be an integer"}), 400
     if limit <= 0:
         return jsonify({"error": "limit must be a positive integer"}), 400
 
+    client = WeatherClient()
     documents = []
     errors = []
     for location in locations:
+        # Harvest each source independently so one discussion failure cannot
+        # discard alerts that were successfully retrieved for the location.
         try:
-            documents.extend(client.fetch_location_documents(location, limit=limit))
+            documents.extend(client.fetch_alert_documents(location, limit=limit))
         except Exception as exc:
-            logger.exception("Failed to sync location: %s", location)
+            logger.exception("Failed to sync alerts for location: %s", location)
+            errors.append({"location": str(location), "error": str(exc)})
+        try:
+            documents.append(client.fetch_forecast_document(location))
+        except Exception as exc:
+            logger.exception("Failed to sync forecast discussion for location: %s", location)
             errors.append({"location": str(location), "error": str(exc)})
 
     synced = _upsert_weather_documents(documents) if documents else 0
@@ -239,8 +260,12 @@ def search_weather():
     Body: {"query": "risk of flooding near rivers", "top_k": 5}
     Invalid or missing queries return 400. top_k is clamped to 1-20.
     """
-    ensure_weather_embeddings_table()
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        return jsonify({"error": "JSON body must be an object"}), 400
+
     query = body.get("query")
     if not isinstance(query, str) or not query.strip():
         return jsonify({"error": "query must be a non-empty string"}), 400

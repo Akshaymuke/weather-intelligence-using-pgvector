@@ -1,6 +1,6 @@
-# SQL Setup Files for Lakebase
+# SQL Setup Files for Lakebase — legacy ticker-news material
 
-These SQL files must be run manually in your Lakebase Postgres database before running the `ingest_ticker_news_embeddings` notebook.
+**Scope:** these files and instructions describe the legacy `ingest_ticker_news_embeddings` news pipeline. They do **not** describe the submitted weather pipeline; use `weather_schema.py` and `ingest_weather_embeddings.py` for weather data.
 
 ## Setup Order
 

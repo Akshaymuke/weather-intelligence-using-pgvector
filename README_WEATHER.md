@@ -9,8 +9,9 @@ The app uses the **U.S. National Weather Service API** (`api.weather.gov`) becau
 
 - `weather_documents`: stable `id`, `location`, `source_type` (`alert` or `forecast`), `headline`, `event`, `narrative_text`, issue/effective timestamps, raw JSONB `payload`, and `synced_at`. Alert IDs use NWS identifiers; forecast IDs hash location, product ID, and issuance time.
 - `weather_embeddings`: `id`, `document_id` foreign key with cascade delete, `chunk_index`, `chunk_text`, `embedding VECTOR(384)`, `model_name`, and `created_at`. A unique `(document_id, chunk_index)` constraint plus document and HNSW `vector_cosine_ops` indexes support incremental ingestion and cosine retrieval.
-- Long text uses sliding windows of **800 characters with 100-character overlap** (700-character advance). Short NWS narratives produce one chunk. The model is **`sentence-transformers/all-MiniLM-L6-v2`**, producing **384 dimensions** compatible with the existing news pipeline.
+- Long text uses sliding windows of **800 characters with 100-character overlap** (700-character advance). This size retains enough NWS narrative context for useful embeddings while keeping chunks small enough for focused retrieval; the overlap reduces the chance that a relevant phrase is split at a window boundary. The values are configurable through `WEATHER_CHUNK_SIZE` and `WEATHER_CHUNK_OVERLAP`. Short NWS narratives produce one chunk. The model is **`sentence-transformers/all-MiniLM-L6-v2`**, producing **384 dimensions** compatible with the existing news pipeline.
 - `weather_schema.py` contains the idempotent DDL for both tables. The app and ingestion script call it through the same psycopg2 `lakebase.get_connection()` pattern.
+- **Why psycopg2 rather than Spark JDBC:** this cohort's Lakebase instance does not support the Spark JDBC embedding-write path used by the legacy news pipeline. Psycopg2 supports the required pgvector `::vector` casts, `ON CONFLICT` upserts, idempotent DDL, and HNSW index creation directly. `sql/README.md` is legacy ticker-news documentation and does not describe the weather pipeline.
 
 ## Run end-to-end
 
@@ -52,6 +53,10 @@ The search endpoints validate non-empty queries, clamp `top_k` to 1–20, and re
 ## Search UI
 
 Open `http://localhost:8000/` after starting the API. The search form calls `GET /weather/search`, renders the AI summary above the results, and shows summary errors without hiding the retrieved matches.
+
+## Deployment and test coverage
+
+The deployment evidence in `NWS Weather Intelligence.pdf` shows the deployed app, scheduled sync runs, populated tables, and UI search results. The reviewing instructor could not independently access the deployed app, so that PDF does **not** constitute independent live verification of `POST /weather/search`. The code and offline deliverables have been reviewed, but reviewers should treat the live search endpoint as not independently integration-tested until given authorized access or a redacted deployed request/response and commit hash. No credentials are needed or exposed for such verification.
 
 ## Limitations and possible improvements
 

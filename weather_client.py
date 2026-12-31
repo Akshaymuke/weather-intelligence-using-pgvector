@@ -56,9 +56,8 @@ class WeatherClient:
         resp = self._session.get(
             self.geocoding_url,
             params={
-                "name": city,
-                "country": "US",
-                "admin1": state.upper(),
+                "name": f"{city}, {state.upper()}",
+                "countryCode": "US",
                 "count": 1,
                 "format": "json",
             },
@@ -182,10 +181,8 @@ class WeatherClient:
             "payload": product,
         }
 
-    def fetch_location_documents(
-        self, location: str | dict[str, Any], limit: int = 50
-    ) -> list[dict[str, Any]]:
-        """Fetch alerts and the latest forecast discussion for one location."""
+    def _location_grid(self, location: str | dict[str, Any]) -> dict[str, Any]:
+        """Resolve a location and its NWS grid/display metadata once."""
         resolved = self.resolve_location(location)
         lat, lon = resolved["lat"], resolved["lon"]
         grid = self.get_grid_point(lat, lon)
@@ -197,11 +194,35 @@ class WeatherClient:
         display_location = (
             f"{city}, {state}" if city and state else resolved["location"]
         )
+        return {
+            "lat": lat,
+            "lon": lon,
+            "cwa": grid["cwa"],
+            "location": display_location,
+        }
 
-        documents = [
-            self.alert_document(feature, display_location)
-            for feature in self.get_active_alerts(lat, lon)[:limit]
+    def fetch_alert_documents(
+        self, location: str | dict[str, Any], limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Fetch normalized active-alert documents for one location."""
+        context = self._location_grid(location)
+        return [
+            self.alert_document(feature, context["location"])
+            for feature in self.get_active_alerts(context["lat"], context["lon"])[:limit]
         ]
-        discussion = self.get_latest_forecast_discussion(grid["cwa"])
-        documents.append(self.forecast_document(discussion, display_location))
+
+    def fetch_forecast_document(
+        self, location: str | dict[str, Any]
+    ) -> dict[str, Any]:
+        """Fetch the latest normalized forecast discussion for one location."""
+        context = self._location_grid(location)
+        discussion = self.get_latest_forecast_discussion(context["cwa"])
+        return self.forecast_document(discussion, context["location"])
+
+    def fetch_location_documents(
+        self, location: str | dict[str, Any], limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Fetch alerts and the latest forecast discussion for one location."""
+        documents = self.fetch_alert_documents(location, limit=limit)
+        documents.append(self.fetch_forecast_document(location))
         return documents
