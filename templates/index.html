@@ -159,6 +159,32 @@
     .status.success { background: #ecfdf5; color: #065f46; }
     .status.error { background: #fef2f2; color: #991b1b; }
 
+    .summary {
+      margin-top: 16px;
+      padding: 16px;
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 8px;
+      background: #fafbfe;
+    }
+    .summary h2 {
+      margin: 0 0 8px;
+      font-size: 15px;
+      color: var(--accent);
+    }
+    .summary p {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .summary .summary-error {
+      margin-top: 8px;
+      color: var(--danger);
+      font-size: 13px;
+    }
+
     .matches { margin-top: 16px; display: grid; gap: 12px; }
     .match {
       border: 1px solid var(--border);
@@ -221,6 +247,11 @@
       </div>
     </form>
     <div id="search-status" class="status" aria-live="polite"></div>
+    <section id="summary" class="summary" hidden>
+      <h2>AI summary</h2>
+      <p id="summary-text"></p>
+      <p id="summary-error" class="summary-error" hidden></p>
+    </section>
     <div id="matches" class="matches"></div>
   </section>
 
@@ -230,6 +261,9 @@
     const syncStatus = document.getElementById("sync-status");
     const searchStatus = document.getElementById("search-status");
     const matchesEl = document.getElementById("matches");
+    const summaryEl = document.getElementById("summary");
+    const summaryTextEl = document.getElementById("summary-text");
+    const summaryErrorEl = document.getElementById("summary-error");
 
     function setStatus(element, message, kind) {
       element.textContent = message;
@@ -291,19 +325,31 @@
 
       const topK = Math.max(1, Math.min(20, Number(document.getElementById("top_k").value || 5)));
       button.disabled = true;
-      setStatus(searchStatus, "Embedding query and searching NWS narratives...", "info");
+      setStatus(searchStatus, "Embedding query, searching NWS narratives, and generating AI summary...", "info");
       matchesEl.innerHTML = "";
+      summaryEl.hidden = true;
+      summaryTextEl.textContent = "";
+      summaryErrorEl.hidden = true;
+      summaryErrorEl.textContent = "";
 
       try {
-        const resp = await fetch("/weather/search", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query, top_k: topK }),
+        const params = new URLSearchParams({ query, top_k: String(topK) });
+        const resp = await fetch(`/weather/search?${params.toString()}`, {
+          method: "GET",
         });
         const data = await resp.json();
         if (!resp.ok) {
           setStatus(searchStatus, "Search failed: " + (data.error || resp.statusText), "error");
           return;
+        }
+
+        if (data.summary) {
+          summaryTextEl.textContent = data.summary;
+          summaryEl.hidden = false;
+        } else if (data.summary_error) {
+          summaryErrorEl.textContent = "AI summary unavailable: " + data.summary_error;
+          summaryErrorEl.hidden = false;
+          summaryEl.hidden = false;
         }
 
         if (!data.matches.length) {
