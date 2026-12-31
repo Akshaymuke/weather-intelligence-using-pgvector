@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>NWS Weather Intelligence</title>
+  <style>
+    :root {
+      --bg: #f4f6fb;
+      --card-bg: #ffffff;
+      --border: #e4e7ee;
+      --text: #1f2430;
+      --muted: #6b7280;
+      --accent: #4f46e5;
+      --accent-hover: #4338ca;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+      --radius: 10px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+      max-width: 640px;
+      margin: 48px auto;
+      padding: 0 20px;
+      color: var(--text);
+      background: var(--bg);
+    }
+
+    h1 {
+      font-size: 24px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .hint {
+      color: var(--muted);
+      font-size: 13px;
+      margin-top: 4px;
+      line-height: 1.5;
+    }
+
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      margin-top: 24px;
+      box-shadow: 0 1px 3px rgba(16, 24, 40, 0.04);
+    }
+
+    label {
+      display: block;
+      margin-top: 16px;
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--text);
+    }
+    label:first-child { margin-top: 0; }
+
+    input[type="text"] {
+      width: 100%;
+      padding: 10px 12px;
+      margin-top: 6px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 14px;
+      transition: border-color 0.15s ease;
+    }
+    input[type="text"]:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
+    }
+
+    button {
+      margin-top: 18px;
+      padding: 10px 18px;
+      cursor: pointer;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      transition: background 0.15s ease;
+    }
+    button:hover { background: var(--accent-hover); }
+    button:active { transform: translateY(1px); }
+
+    #result {
+      margin-top: 16px;
+      white-space: pre-wrap;
+      background: #f6f6f6;
+      padding: 12px 14px;
+      border-radius: 8px;
+      min-height: 20px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    #result:empty { display: none; }
+
+    table {
+      width: 100%;
+      margin-top: 0;
+      border-collapse: collapse;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid var(--border);
+      font-size: 14px;
+    }
+    th {
+      font-size: 12px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      font-weight: 600;
+    }
+    tbody tr:hover { background: #fafbfe; }
+    tbody tr:last-child td { border-bottom: none; }
+
+    .empty-row td {
+      color: var(--muted);
+      text-align: center;
+      padding: 20px 8px;
+    }
+
+    .form-row {
+      display: flex;
+      gap: 12px;
+      align-items: flex-end;
+    }
+    .form-row label { flex: 1; }
+    .form-row button { margin-top: 6px; white-space: nowrap; }
+
+    input[type="number"] {
+      width: 110px;
+      padding: 10px 12px;
+      margin-top: 6px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 14px;
+    }
+
+    .status {
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .status:empty { display: none; }
+    .status.info { background: #eef2ff; color: #3730a3; }
+    .status.success { background: #ecfdf5; color: #065f46; }
+    .status.error { background: #fef2f2; color: #991b1b; }
+
+    .matches { margin-top: 16px; display: grid; gap: 12px; }
+    .match {
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 8px;
+      padding: 14px 16px;
+      background: #fafbfe;
+    }
+    .match h3 { margin: 0 0 6px; font-size: 15px; }
+    .match .meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 12px;
+      margin-bottom: 8px;
+    }
+    .match .similarity { color: var(--accent); font-weight: 700; }
+    .match .chunk { font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+    .empty { color: var(--muted); font-size: 13px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <h1>NWS Weather Intelligence</h1>
+  <p class="hint">Sync active alerts and Area Forecast Discussions into Lakebase, then search their narratives with pgvector cosine similarity.</p>
+
+  <section class="card">
+    <h2>Sync weather documents</h2>
+    <form id="sync-form">
+      <label for="locations">Locations (semicolon-separated city/state or lat/lon pairs)</label>
+      <input
+        type="text"
+        id="locations"
+        placeholder="Chicago, IL; Austin, TX"
+        value="Chicago, IL; Austin, TX"
+      >
+      <div class="form-row">
+        <label for="limit">Alert limit per location</label>
+        <input type="number" id="limit" min="1" value="50">
+        <button type="submit">Sync NWS documents</button>
+      </div>
+    </form>
+    <div id="sync-status" class="status" aria-live="polite"></div>
+  </section>
+
+  <section class="card">
+    <h2>Search weather narratives</h2>
+    <form id="search-form">
+      <label for="query">Natural-language query</label>
+      <input
+        type="text"
+        id="query"
+        placeholder="Risk of flooding near rivers"
+        required
+      >
+      <div class="form-row">
+        <label for="top_k">Maximum matches (1–20)</label>
+        <input type="number" id="top_k" min="1" max="20" value="5">
+        <button type="submit">Search</button>
+      </div>
+    </form>
+    <div id="search-status" class="status" aria-live="polite"></div>
+    <div id="matches" class="matches"></div>
+  </section>
+
+  <script>
+    const syncForm = document.getElementById("sync-form");
+    const searchForm = document.getElementById("search-form");
+    const syncStatus = document.getElementById("sync-status");
+    const searchStatus = document.getElementById("search-status");
+    const matchesEl = document.getElementById("matches");
+
+    function setStatus(element, message, kind) {
+      element.textContent = message;
+      element.className = "status" + (kind ? " " + kind : "");
+    }
+
+    function locationList() {
+      return document.getElementById("locations").value
+        .split(";")
+        .map((value) => value.trim())
+        .filter(Boolean);
+    }
+
+    syncForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = syncForm.querySelector("button");
+      const locations = locationList();
+      if (!locations.length) {
+        setStatus(syncStatus, "Enter at least one location.", "error");
+        return;
+      }
+
+      const limit = Number(document.getElementById("limit").value || 50);
+      button.disabled = true;
+      setStatus(syncStatus, "Fetching NWS alerts and forecast discussions...", "info");
+
+      try {
+        const resp = await fetch("/weather/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ locations, limit }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          setStatus(syncStatus, "Sync failed: " + (data.error || resp.statusText), "error");
+          return;
+        }
+        if (data.errors && data.errors.length) {
+          const details = data.errors.map((error) => error.location + ": " + error.error).join("\n");
+          setStatus(syncStatus, "Synced " + data.synced + " documents. Some locations failed:\n" + details, "error");
+        } else {
+          setStatus(syncStatus, "Synced " + data.synced + " documents into weather_documents.", "success");
+        }
+      } catch (error) {
+        setStatus(syncStatus, "Request failed: " + error, "error");
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    searchForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = searchForm.querySelector("button");
+      const query = document.getElementById("query").value.trim();
+      if (!query) {
+        setStatus(searchStatus, "Enter a search query.", "error");
+        return;
+      }
+
+      const topK = Math.max(1, Math.min(20, Number(document.getElementById("top_k").value || 5)));
+      button.disabled = true;
+      setStatus(searchStatus, "Embedding query and searching NWS narratives...", "info");
+      matchesEl.innerHTML = "";
+
+      try {
+        const resp = await fetch("/weather/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query, top_k: topK }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          setStatus(searchStatus, "Search failed: " + (data.error || resp.statusText), "error");
+          return;
+        }
+
+        if (!data.matches.length) {
+          setStatus(searchStatus, "No matching embeddings found. Sync documents and run ingest_weather_embeddings.py first.", "info");
+          return;
+        }
+
+        setStatus(searchStatus, "Top " + data.matches.length + " matches for “" + data.query + "”.", "success");
+        data.matches.forEach((match) => {
+          const article = document.createElement("article");
+          article.className = "match";
+
+          const heading = document.createElement("h3");
+          heading.textContent = match.headline || "Weather document";
+          article.appendChild(heading);
+
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          const location = document.createElement("span");
+          location.textContent = match.location || "Unknown location";
+          const similarity = document.createElement("span");
+          similarity.className = "similarity";
+          similarity.textContent = "Similarity: " + Number(match.similarity).toFixed(4);
+          meta.append(location, similarity);
+          article.appendChild(meta);
+
+          const chunk = document.createElement("div");
+          chunk.className = "chunk";
+          chunk.textContent = match.chunk_text || "";
+          article.appendChild(chunk);
+          matchesEl.appendChild(article);
+        });
+      } catch (error) {
+        setStatus(searchStatus, "Request failed: " + error, "error");
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

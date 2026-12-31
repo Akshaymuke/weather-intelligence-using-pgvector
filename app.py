@@ -1,0 +1,226 @@
+"""
+Databricks App:
+- Serves a small Flask API
+- Reads/writes to Lakebase (Databricks-managed Postgres) via lakebase.py
+- Pulls NWS weather alerts and forecast discussions via weather_client.py
+  and syncs them into the weather_documents table.
+
+Run locally:
+    python app.py
+"""
+
+import json
+import logging
+import os
+from threading import Lock
+
+from databricks.sdk import WorkspaceClient
+from flask import Flask, jsonify, render_template, request
+from sentence_transformers import SentenceTransformer
+
+import lakebase
+from weather_schema import ensure_weather_documents_table, ensure_weather_embeddings_table
+from weather_client import WeatherClient
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("weather-app")
+
+app = Flask(__name__)
+_w = WorkspaceClient()
+
+WEATHER_TABLE_NAME = os.environ.get("WEATHER_TABLE_NAME", "weather_documents")
+WEATHER_EMBEDDINGS_TABLE_NAME = os.environ.get(
+    "WEATHER_EMBEDDINGS_TABLE_NAME", "weather_embeddings"
+)
+WEATHER_EMBEDDING_MODEL = os.environ.get(
+    "WEATHER_EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
+)
+DEFAULT_WEATHER_LOCATIONS = [
+    location.strip()
+    for location in os.environ.get(
+        "WEATHER_LOCATIONS", "Chicago, IL|Austin, TX"
+    ).split("|")
+    if location.strip()
+]
+
+
+# Lazy, process-wide singleton: the model is initialized at most once per
+# app process, not once per search request.
+_weather_model = None
+_weather_model_lock = Lock()
+
+
+def _get_weather_model():
+    """Return the shared sentence-transformer used by the search endpoint."""
+    global _weather_model
+    with _weather_model_lock:
+        if _weather_model is None:
+            _weather_model = SentenceTransformer(WEATHER_EMBEDDING_MODEL)
+    return _weather_model
+
+
+def _weather_vector_literal(vector) -> str:
+    """Serialize a query embedding for pgvector's %s::vector cast."""
+    return "{ " + ", ".join(str(float(value)) for value in vector) + " }"
+
+
+def _upsert_weather_documents(documents: list[dict]) -> int:
+    """Upsert normalized documents using their stable ids."""
+    count = 0
+    with lakebase.get_connection() as conn:
+        with conn.cursor() as cur:
+            for document in documents:
+                cur.execute(
+                    f"""
+                    INSERT INTO {WEATHER_TABLE_NAME} (
+                        id, location, source_type, headline, event,
+                        narrative_text, issued_at, effective_at, payload, synced_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+                    ON CONFLICT (id) DO UPDATE
+                        SET location = EXCLUDED.location,
+                            source_type = EXCLUDED.source_type,
+                            headline = EXCLUDED.headline,
+                            event = EXCLUDED.event,
+                            narrative_text = EXCLUDED.narrative_text,
+                            issued_at = EXCLUDED.issued_at,
+                            effective_at = EXCLUDED.effective_at,
+                            payload = EXCLUDED.payload,
+                            synced_at = EXCLUDED.synced_at
+                    """,
+                    (
+                        document["id"],
+                        document["location"],
+                        document["source_type"],
+                        document["headline"],
+                        document["event"],
+                        document["narrative_text"],
+                        document["issued_at"],
+                        document["effective_at"],
+                        json.dumps(document["payload"], default=str),
+                    ),
+                )
+                count += 1
+        conn.commit()
+    return count
+
+
+@app.route("/")
+def index():
+    """Serve the NWS sync and semantic-search UI."""
+    return render_template("index.html")
+
+
+@app.route("/healthz")
+def healthz():
+    return jsonify({"status": "ok"})
+
+
+@app.errorhandler(Exception)
+def handle_exception(err):
+    """Return JSON errors so API clients never receive an HTML error page."""
+    logger.exception("Unhandled exception while processing request")
+    status_code = getattr(err, "code", 500)
+    if not isinstance(status_code, int):
+        status_code = 500
+    return jsonify({"error": str(err)}), status_code
+
+
+@app.route("/weather/sync", methods=["POST"])
+def sync_weather():
+    """
+    Fetch NWS active alerts and the latest Area Forecast Discussion for each
+    location, then upsert normalized documents into Lakebase.
+
+    Body: {"locations": ["Chicago, IL", "Austin, TX"], "limit": 50}
+    Locations may also be 'lat,lon' strings or {'lat': ..., 'lon': ...} dicts.
+    The limit applies to active alerts per location; one discussion is always
+    fetched per location. If locations is omitted, WEATHER_LOCATIONS is used.
+    """
+    ensure_weather_documents_table()
+    client = WeatherClient()
+
+    body = request.json if request.is_json else {}
+    locations = body.get("locations") or DEFAULT_WEATHER_LOCATIONS
+    if isinstance(locations, str):
+        locations = [locations]
+    limit = int(body.get("limit", 50))
+    if limit <= 0:
+        return jsonify({"error": "limit must be a positive integer"}), 400
+
+    documents = []
+    errors = []
+    for location in locations:
+        try:
+            documents.extend(client.fetch_location_documents(location, limit=limit))
+        except Exception as exc:
+            logger.exception("Failed to sync location: %s", location)
+            errors.append({"location": str(location), "error": str(exc)})
+
+    synced = _upsert_weather_documents(documents) if documents else 0
+    return jsonify(
+        {
+            "synced": synced,
+            "locations": [str(location) for location in locations],
+            "errors": errors,
+        }
+    )
+
+
+@app.route("/weather/search", methods=["POST"])
+def search_weather():
+    """
+    Find the most similar NWS narrative chunks using pgvector cosine distance.
+
+    Body: {"query": "risk of flooding near rivers", "top_k": 5}
+    Invalid or missing queries return 400. top_k is clamped to 1-20.
+    """
+    ensure_weather_embeddings_table()
+    body = request.get_json(silent=True) or {}
+    query = body.get("query")
+    if not isinstance(query, str) or not query.strip():
+        return jsonify({"error": "query must be a non-empty string"}), 400
+
+    try:
+        requested_top_k = int(body.get("top_k", 5))
+    except (TypeError, ValueError):
+        return jsonify({"error": "top_k must be an integer"}), 400
+    top_k = max(1, min(20, requested_top_k))
+
+    model = _get_weather_model()
+    query_vector = model.encode(query.strip(), show_progress_bar=False).tolist()
+    vector_literal = _weather_vector_literal(query_vector)
+
+    with lakebase.get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT d.id, d.location, d.headline, d.narrative_text, e.chunk_text,
+                       1 - (e.embedding <=> %s::vector) AS similarity
+                FROM {WEATHER_EMBEDDINGS_TABLE_NAME} AS e
+                JOIN {WEATHER_TABLE_NAME} AS d ON d.id = e.document_id
+                ORDER BY e.embedding <=> %s::vector
+                LIMIT %s
+                """,
+                (vector_literal, vector_literal, top_k),
+            )
+            rows = cur.fetchall()
+
+    # An empty embeddings table simply produces an empty result set.
+    matches = [
+        {
+            "id": row["id"],
+            "location": row["location"],
+            "headline": row["headline"],
+            "chunk_text": row["chunk_text"],
+            "similarity": float(row["similarity"]),
+        }
+        for row in rows
+    ]
+    return jsonify({"query": query.strip(), "top_k": top_k, "matches": matches})
+
+
+if __name__ == "__main__":
+    host = os.getenv("FLASK_RUN_HOST", "0.0.0.0")
+    port = int(os.getenv("FLASK_RUN_PORT", 8000))
+    app.run(debug=True, host=host, port=port)
