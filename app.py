@@ -27,6 +27,8 @@ logger = logging.getLogger("weather-app")
 app = Flask(__name__)
 _w = WorkspaceClient()
 
+WEATHER_LLM_MODEL = os.environ.get("WEATHER_LLM_MODEL", "system.ai.gpt-oss-20b")
+
 WEATHER_TABLE_NAME = os.environ.get("WEATHER_TABLE_NAME", "weather_documents")
 WEATHER_EMBEDDINGS_TABLE_NAME = os.environ.get(
     "WEATHER_EMBEDDINGS_TABLE_NAME", "weather_embeddings"
@@ -65,6 +67,61 @@ def _get_weather_model():
 def _weather_vector_literal(vector) -> str:
     """Serialize a query embedding for pgvector's %s::vector cast."""
     return "[" + ", ".join(str(float(value)) for value in vector) + "]"
+
+
+def _retrieve_matches(query_vector, top_k, source_type=None):
+    """Retrieve chunks across both sources, optionally filtering source_type."""
+    vector_literal = _weather_vector_literal(query_vector)
+    source_filter = ""
+    params = [vector_literal, top_k]
+    if source_type:
+        source_filter = "WHERE d.source_type = %s"
+        params = [vector_literal, source_type, top_k]
+
+    with lakebase.get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT d.id, d.location, d.source_type, d.headline, d.narrative_text,
+                       e.chunk_text, 1 - (e.embedding <=> %s::vector) AS similarity
+                FROM {WEATHER_EMBEDDINGS_TABLE_NAME} AS e
+                JOIN {WEATHER_TABLE_NAME} AS d ON d.id = e.document_id
+                {source_filter}
+                ORDER BY e.embedding <=> %s::vector
+                LIMIT %s
+                """,
+                tuple(params),
+            )
+            return cur.fetchall()
+
+
+def _grounded_summary(query, matches):
+    """Generate a short RAG summary; never synthesize beyond supplied chunks."""
+    if not matches:
+        return "No matching weather documents were found."
+
+    context = "\n\n".join(
+        f"SOURCE: {row['source_type']}\nLOCATION: {row['location']}\n"
+        f"HEADLINE: {row['headline']}\nCONTENT: {row['chunk_text'][:1200]}"
+        for row in matches[:5]
+    )
+    prompt = (
+        "Using only the weather data below, summarize the key points relevant to "
+        f"the query in 3-5 sentences. Cite locations and source types. "
+        f"If information is missing, say so.\n\nQUERY: {query}\n\nDATA:\n{context}"
+    )
+    response = requests.post(
+        f"{_w.config.host.rstrip('/')}/ai-gateway/mlflow/v1/chat/completions",
+        headers={**_w.config.authenticate(), "Content-Type": "application/json"},
+        json={
+            "model": WEATHER_LLM_MODEL,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 350,
+        },
+        timeout=60,
+    )
+    response.raise_for_status()
+    return response.json()["choices"][0]["message"]["content"]
 
 
 def _upsert_weather_documents(documents: list[dict]) -> int:
@@ -190,30 +247,23 @@ def search_weather():
         return jsonify({"error": "top_k must be an integer"}), 400
     top_k = max(1, min(20, requested_top_k))
 
+    return _search_response(query, top_k, body.get("source_type"))
+
+
+def _search_response(query, top_k, source_type=None):
+    """Shared implementation for JSON POST and convenient GET search."""
+    if source_type and source_type not in {"alert", "forecast"}:
+        return jsonify({"error": "source_type must be 'alert' or 'forecast'"}), 400
+
     model = _get_weather_model()
     query_vector = model.encode(query.strip(), show_progress_bar=False).tolist()
-    vector_literal = _weather_vector_literal(query_vector)
+    rows = _retrieve_matches(query_vector, top_k, source_type)
 
-    with lakebase.get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                f"""
-                SELECT d.id, d.location, d.headline, d.narrative_text, e.chunk_text,
-                       1 - (e.embedding <=> %s::vector) AS similarity
-                FROM {WEATHER_EMBEDDINGS_TABLE_NAME} AS e
-                JOIN {WEATHER_TABLE_NAME} AS d ON d.id = e.document_id
-                ORDER BY e.embedding <=> %s::vector
-                LIMIT %s
-                """,
-                (vector_literal, vector_literal, top_k),
-            )
-            rows = cur.fetchall()
-
-    # An empty embeddings table simply produces an empty result set.
     matches = [
         {
             "id": row["id"],
             "location": row["location"],
+            "source_type": row["source_type"],
             "headline": row["headline"],
             "chunk_text": row["chunk_text"],
             "similarity": float(row["similarity"]),
@@ -221,6 +271,55 @@ def search_weather():
         for row in rows
     ]
     return jsonify({"query": query.strip(), "top_k": top_k, "matches": matches})
+
+
+@app.route("/weather/search", methods=["GET"])
+def search_weather_get():
+    """Convenience GET variant with a grounded LLM summary of the top chunks."""
+    query = request.args.get("query", "")
+    if not query.strip():
+        return jsonify({"error": "query must be a non-empty string"}), 400
+    try:
+        top_k = int(request.args.get("top_k", 5))
+    except ValueError:
+        return jsonify({"error": "top_k must be an integer"}), 400
+    top_k = max(1, min(20, top_k))
+    source_type = request.args.get("source_type") or None
+    if source_type and source_type not in {"alert", "forecast"}:
+        return jsonify({"error": "source_type must be 'alert' or 'forecast'"}), 400
+
+    model = _get_weather_model()
+    query_vector = model.encode(query.strip(), show_progress_bar=False).tolist()
+    rows = _retrieve_matches(query_vector, top_k, source_type)
+    matches = [
+        {
+            "id": row["id"],
+            "location": row["location"],
+            "source_type": row["source_type"],
+            "headline": row["headline"],
+            "chunk_text": row["chunk_text"],
+            "similarity": float(row["similarity"]),
+        }
+        for row in rows
+    ]
+    try:
+        summary = _grounded_summary(query.strip(), rows)
+        summary_error = None
+    except Exception as exc:
+        logger.exception("LLM summary failed")
+        summary = None
+        summary_error = str(exc)
+
+    return jsonify(
+        {
+            "query": query.strip(),
+            "top_k": top_k,
+            "source_type": source_type,
+            "summary": summary,
+            "summary_error": summary_error,
+            "matches": matches,
+        }
+    )
 
 
 if __name__ == "__main__":
