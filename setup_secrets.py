@@ -32,9 +32,3 @@ w.secrets.put_acl(
     principal="users",
     permission=workspace.AclPermission.READ,
 )
-
-w.secrets.put_acl(
-    scope="massive",
-    principal="users",
-    permission=workspace.AclPermission.READ,
-)
