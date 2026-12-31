@@ -88,7 +88,7 @@ def _sliding_window_chunks(text: str) -> list[str]:
 
 def _embedding_literal(vector: list[float]) -> str:
     """Serialize one vector as a PostgreSQL array literal for ::vector."""
-    return "{" + ",".join(str(float(value)) for value in vector) + "}"
+    return "[" + ",".join(str(float(value)) for value in vector) + "]"
 
 
 def main() -> None:

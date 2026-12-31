@@ -64,7 +64,7 @@ def _get_weather_model():
 
 def _weather_vector_literal(vector) -> str:
     """Serialize a query embedding for pgvector's %s::vector cast."""
-    return "{ " + ", ".join(str(float(value)) for value in vector) + " }"
+    return "[" + ", ".join(str(float(value)) for value in vector) + "]"
 
 
 def _upsert_weather_documents(documents: list[dict]) -> int:
