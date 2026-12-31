@@ -7,7 +7,8 @@ not needed for this task, so the job does not install sentence-transformers.
 import sys
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+# Spark python-file tasks execute the source without defining __file__.
+PROJECT_ROOT = Path("/Workspace/Users/aks.m9860@gmail.com/weather-intelligence-using-pgvector")
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from app import DEFAULT_WEATHER_LOCATIONS, _upsert_weather_documents
