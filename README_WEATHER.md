@@ -42,7 +42,16 @@ From the project root:
      -d '{"query": "risk of flooding near rivers", "top_k": 5}'
    ```
 
-The search endpoint validates non-empty queries, clamps `top_k` to 1–20, and returns an empty `matches` array when no vectors exist.
+   Or use the GET variant, which adds a grounded natural-language summary:
+   ```
+   curl "http://localhost:8000/weather/search?query=risk%20of%20flooding%20near%20rivers&top_k=5"
+   ```
+
+The search endpoints validate non-empty queries, clamp `top_k` to 1–20, and return an empty `matches` array when no vectors exist. Both accept optional `source_type=alert|forecast`; the GET endpoint also returns `summary`. The summary is generated from the top five retrieved chunks using the configured AI Gateway model. If generation fails, `summary` is null and `summary_error` describes the failure while matches are still returned.
+
+## Search UI
+
+Open `http://localhost:8000/` after starting the API. The search form calls `GET /weather/search`, renders the AI summary above the results, and shows summary errors without hiding the retrieved matches.
 
 ## Limitations and possible improvements
 
@@ -52,3 +61,4 @@ The search endpoint validates non-empty queries, clamps `top_k` to 1–20, and r
 - Ingestion skips documents that already have any embedding, so an updated alert narrative is not automatically re-embedded. A narrative hash or source `synced_at` comparison would detect stale vectors.
 - Encoding is single-process and the search model is held in app memory. For larger corpora, use a model server, batching/parallel workers, and monitor HNSW recall versus build time.
 - The pipeline has not been deployed or integration-tested in this environment; add automated tests and production app configuration before scheduling it.
+- LLM summaries depend on AI Gateway availability and the configured model. They are generated only for the GET variant and are grounded in retrieved chunks, not live NWS responses.
