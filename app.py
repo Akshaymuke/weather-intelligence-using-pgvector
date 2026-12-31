@@ -12,6 +12,7 @@ Run locally:
 import json
 import logging
 import os
+import requests
 from threading import Lock
 
 from databricks.sdk import WorkspaceClient
@@ -27,7 +28,9 @@ logger = logging.getLogger("weather-app")
 app = Flask(__name__)
 _w = WorkspaceClient()
 
-WEATHER_LLM_MODEL = os.environ.get("WEATHER_LLM_MODEL", "system.ai.gpt-oss-20b")
+WEATHER_LLM_MODEL = os.environ.get(
+    "WEATHER_LLM_MODEL", "system.ai.qwen3-next-80b-a3b-instruct"
+)
 
 WEATHER_TABLE_NAME = os.environ.get("WEATHER_TABLE_NAME", "weather_documents")
 WEATHER_EMBEDDINGS_TABLE_NAME = os.environ.get(
@@ -73,10 +76,11 @@ def _retrieve_matches(query_vector, top_k, source_type=None):
     """Retrieve chunks across both sources, optionally filtering source_type."""
     vector_literal = _weather_vector_literal(query_vector)
     source_filter = ""
-    params = [vector_literal, top_k]
+    params = [vector_literal, vector_literal, top_k]
     if source_type:
         source_filter = "WHERE d.source_type = %s"
-        params = [vector_literal, source_type, top_k]
+        params = [vector_literal, source_type, vector_literal, top_k]
+    # Placeholders: SELECT vector, ORDER vector, optional source filter, LIMIT.
 
     with lakebase.get_connection() as conn:
         with conn.cursor() as cur:
