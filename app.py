@@ -16,7 +16,6 @@ from threading import Lock
 
 from databricks.sdk import WorkspaceClient
 from flask import Flask, jsonify, render_template, request
-from sentence_transformers import SentenceTransformer
 
 import lakebase
 from weather_schema import ensure_weather_documents_table, ensure_weather_embeddings_table
@@ -55,6 +54,10 @@ def _get_weather_model():
     global _weather_model
     with _weather_model_lock:
         if _weather_model is None:
+            # Import on first search, not at import time, so the web process
+            # can start and serve health/sync even before model deps install.
+            from sentence_transformers import SentenceTransformer
+
             _weather_model = SentenceTransformer(WEATHER_EMBEDDING_MODEL)
     return _weather_model
 
